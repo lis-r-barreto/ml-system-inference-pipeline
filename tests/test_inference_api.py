@@ -4,19 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 from financial_feature_store.adapters.in_memory import InMemoryFeatureStore
 from financial_training_pipeline.adapters.in_memory_model_registry import InMemoryModelRegistry
-from financial_training_pipeline.training.gates import CreditRiskGateConfig
-from financial_training_pipeline.training.pipeline import TrainingPipeline
 from prometheus_client import CollectorRegistry
 
 from financial_inference_pipeline.inference.api.app import InferenceSettings, create_app
 from financial_inference_pipeline.inference.api.metrics import InferenceMetrics
-from tests.test_batch_credit_risk_inference import _populate_separable_credit_store
-
-pytest.importorskip("lightgbm")
+from tests.onnx_fixtures import populate_feature_store, register_synthetic_model
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CONFIG_PATH = _REPO_ROOT / "configs" / "credit_risk.yaml"
@@ -24,22 +19,16 @@ _CONFIG_PATH = _REPO_ROOT / "configs" / "credit_risk.yaml"
 
 def _build_test_client(tmp_path: Path) -> tuple[TestClient, InMemoryFeatureStore]:
     store = InMemoryFeatureStore()
-    _populate_separable_credit_store(store, num_customers=100, num_apps=260, seed=23)
+    populate_feature_store(store, num_customers=30, num_apps=60, seed=23)
     registry = InMemoryModelRegistry()
-
-    trainer = TrainingPipeline(
-        feature_store=store,
-        model_registry=registry,
-        artifact_dir=tmp_path / "models",
-        gate_config=CreditRiskGateConfig(
-            min_roc_auc=0.70,
-            min_default_recall=0.60,
-            max_brier_score=0.25,
-            min_cohort_recall=0.45,
-            max_cohort_recall_gap=0.35,
-        ),
+    register_synthetic_model(
+        store,
+        registry,
+        tmp_path / "models",
+        store_type="batch",
+        domain="credit",
+        promote=True,
     )
-    trainer.train()
 
     settings = InferenceSettings(
         credit_risk_config_path=_CONFIG_PATH,
@@ -116,14 +105,15 @@ def test_predict_via_feast_and_prometheus_metrics(tmp_path: Path) -> None:
         # Trigger batch scoring via API
         batch_resp = client.post("/predict/batch/credit-risk", json={})
         assert batch_resp.status_code == 200
-        assert batch_resp.json()["rows_scored"] == 260
+        assert batch_resp.json()["rows_scored"] == 60
 
-        # Verify Prometheus metrics exposition
+        # Verify Prometheus metrics exposition (including Golden Signals status_class)
         metrics_resp = client.get("/metrics")
         assert metrics_resp.status_code == 200
         metrics_text = metrics_resp.text
         assert "inference_http_requests_total" in metrics_text
         assert "inference_http_request_duration_seconds" in metrics_text
+        assert 'status_class="2xx"' in metrics_text
         assert "inference_predictions_total" in metrics_text
         assert "inference_stage_duration_seconds" in metrics_text
         assert "inference_model_loaded_version" in metrics_text

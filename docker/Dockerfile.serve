@@ -29,4 +29,4 @@ COPY feature_repo ./feature_repo
 
 RUN uv sync --frozen --no-dev --no-editable --extra serve
 
-CMD ["python", "-m", "financial_inference_pipeline.inference.batch.credit_risk_scorer", "--config", "/app/configs/credit_risk.yaml", "--repo-path", "/app/feature_repo", "--data-dir", "/app/feature_repo/data", "--output-dir", "/app/artifacts/predictions/credit_risk_batch"]
+CMD ["python", "-m", "financial_inference_pipeline.inference.batch.pipeline", "--config", "/app/configs/credit_risk.yaml", "--repo-path", "/app/feature_repo", "--data-dir", "/app/feature_repo/data"]

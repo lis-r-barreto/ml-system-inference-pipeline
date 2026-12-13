@@ -85,8 +85,9 @@ services:
         training_pipeline: ../ml-system-training-pipeline
     environment:
       <<: [*feast-env, *mlflow-env]
+      FEATURE_STORE_TYPE: ${FEATURE_STORE_TYPE:-batch}
+      FEATURE_DOMAIN: ${FEATURE_DOMAIN:-credit}
       CREDIT_RISK_CONFIG_PATH: /app/configs/credit_risk.yaml
-      PREDICTION_OUTPUT_DIR: /app/artifacts/predictions/credit_risk_batch
     volumes:
       - feast_data:/app/feature_repo/data:ro
       - prediction_artifacts:/app/artifacts/predictions
