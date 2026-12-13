@@ -1,0 +1,348 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "description": "Four Golden Signals (Latency, Traffic, Errors, Saturation) and ML Inference Observability for Financial Inference API",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "title": "Four Golden Signals — Overview",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Golden Signal #1 (Latency): 95th percentile latency of successful (2xx) HTTP requests, excluding /metrics scrapes.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 0.5 },
+              { "color": "red", "value": 1.0 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 1 },
+      "id": 1,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(inference_http_request_duration_seconds_bucket{endpoint!=\"/metrics\",status_class=\"2xx\"}[5m])) by (le))",
+          "legendFormat": "p95 (2xx)",
+          "refId": "A"
+        }
+      ],
+      "title": "Latency — HTTP p95 (2xx)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Golden Signal #2 (Traffic): Request rate served by the Inference API (excluding /metrics).",
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 1 },
+      "id": 2,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "expr": "sum(rate(inference_http_requests_total{endpoint!=\"/metrics\"}[1m])) or vector(0)",
+          "legendFormat": "req/s",
+          "refId": "A"
+        }
+      ],
+      "title": "Traffic — Request Rate (1m)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Golden Signal #3 (Errors): Percentage of HTTP 4xx and 5xx responses over total API requests.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 1 },
+      "id": 3,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "expr": "100 * (sum(rate(inference_http_requests_total{endpoint!=\"/metrics\",status_code=~\"4..|5..\"}[5m])) or vector(0)) / clamp_min(sum(rate(inference_http_requests_total{endpoint!=\"/metrics\"}[5m])), 1e-9)",
+          "legendFormat": "Error %",
+          "refId": "A"
+        }
+      ],
+      "title": "Errors — HTTP Error Rate (%)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Golden Signal #4 (Saturation): Inference API process CPU usage (%).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 70 },
+              { "color": "red", "value": 90 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 1 },
+      "id": 4,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        {
+          "expr": "100 * rate(process_cpu_seconds_total{job=\"financial-inference-api\"}[1m])",
+          "legendFormat": "CPU %",
+          "refId": "A"
+        }
+      ],
+      "title": "Saturation — Process CPU (%)",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 6 },
+      "id": 101,
+      "title": "Golden Signals — Latency & Traffic",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "HTTP latency percentiles separating successful (2xx) from failed (4xx/5xx) requests.",
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 7 },
+      "id": 5,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(inference_http_request_duration_seconds_bucket{endpoint!=\"/metrics\",status_class=\"2xx\"}[5m])) by (le))",
+          "legendFormat": "p50 (2xx)",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(inference_http_request_duration_seconds_bucket{endpoint!=\"/metrics\",status_class=\"2xx\"}[5m])) by (le))",
+          "legendFormat": "p95 (2xx)",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(inference_http_request_duration_seconds_bucket{endpoint!=\"/metrics\",status_class=\"2xx\"}[5m])) by (le))",
+          "legendFormat": "p99 (2xx)",
+          "refId": "C"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(inference_http_request_duration_seconds_bucket{endpoint!=\"/metrics\",status_class=~\"4xx|5xx\"}[5m])) by (le))",
+          "legendFormat": "p95 (4xx/5xx)",
+          "refId": "D"
+        }
+      ],
+      "title": "Latency — HTTP Percentiles (2xx vs Errors)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Request throughput broken down by HTTP method and endpoint.",
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 7 },
+      "id": 6,
+      "targets": [
+        {
+          "expr": "sum by (method, endpoint) (rate(inference_http_requests_total{endpoint!=\"/metrics\"}[1m]))",
+          "legendFormat": "{{method}} {{endpoint}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Traffic — Request Rate by Endpoint",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 15 },
+      "id": 102,
+      "title": "Golden Signals — Errors & Saturation",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Rate of HTTP 4xx/5xx responses and domain-level inference errors.",
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "id": 7,
+      "targets": [
+        {
+          "expr": "sum by (endpoint, status_code) (rate(inference_http_requests_total{status_code=~\"4..\"}[5m]))",
+          "legendFormat": "HTTP {{status_code}} {{endpoint}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (endpoint, status_code) (rate(inference_http_requests_total{status_code=~\"5..\"}[5m]))",
+          "legendFormat": "HTTP {{status_code}} {{endpoint}}",
+          "refId": "B"
+        },
+        {
+          "expr": "sum by (model_name, error_type) (rate(inference_errors_total[5m]))",
+          "legendFormat": "Inference {{model_name}} ({{error_type}})",
+          "refId": "C"
+        }
+      ],
+      "title": "Errors — HTTP 4xx/5xx & Inference Errors",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Process CPU (%) and File Descriptor utilization (%).",
+      "fieldConfig": { "defaults": { "unit": "percent" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 6, "x": 12, "y": 16 },
+      "id": 8,
+      "targets": [
+        {
+          "expr": "100 * rate(process_cpu_seconds_total{job=\"financial-inference-api\"}[1m])",
+          "legendFormat": "CPU %",
+          "refId": "A"
+        },
+        {
+          "expr": "100 * (process_open_fds{job=\"financial-inference-api\"} / clamp_min(process_max_fds{job=\"financial-inference-api\"}, 1))",
+          "legendFormat": "Open FDs %",
+          "refId": "B"
+        }
+      ],
+      "title": "Saturation — CPU & File Descriptors (%)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Process resident memory (RSS) and active in-flight HTTP requests.",
+      "fieldConfig": {
+        "defaults": { "unit": "bytes" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "In-Flight Requests" },
+            "properties": [
+              { "id": "unit", "value": "short" },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          }
+        ]
+      },
+      "gridPos": { "h": 8, "w": 6, "x": 18, "y": 16 },
+      "id": 9,
+      "targets": [
+        {
+          "expr": "process_resident_memory_bytes{job=\"financial-inference-api\"}",
+          "legendFormat": "Memory RSS",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(inference_http_requests_in_progress{endpoint!=\"/metrics\"}) or vector(0)",
+          "legendFormat": "In-Flight Requests",
+          "refId": "B"
+        }
+      ],
+      "title": "Saturation — Memory RSS & In-Flight",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 24 },
+      "id": 103,
+      "title": "ML Inference & Model Lifecycle",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 25 },
+      "id": 10,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(inference_stage_duration_seconds_bucket[5m])) by (le, model_name, stage))",
+          "legendFormat": "{{model_name}} - {{stage}} (p95)",
+          "refId": "A"
+        }
+      ],
+      "title": "Inference Stage Latency p95 (Feature Fetch vs ONNX)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 25 },
+      "id": 11,
+      "targets": [
+        {
+          "expr": "sum by (model_name, risk_band) (rate(inference_predictions_total[5m]))",
+          "legendFormat": "{{model_name}} [{{risk_band}}]",
+          "refId": "A"
+        }
+      ],
+      "title": "Prediction Rate by Model & Risk Band",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "none", "min": 0, "max": 1 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 33 },
+      "id": 12,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(inference_prediction_probability_bucket[5m])) by (le, model_name))",
+          "legendFormat": "{{model_name}} p50",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(inference_prediction_probability_bucket[5m])) by (le, model_name))",
+          "legendFormat": "{{model_name}} p95",
+          "refId": "B"
+        }
+      ],
+      "title": "Predicted Probability Distribution (p50 / p95)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 33 },
+      "id": 13,
+      "targets": [
+        {
+          "expr": "inference_model_loaded_version",
+          "legendFormat": "{{model_name}} ({{status}})",
+          "refId": "A"
+        }
+      ],
+      "title": "Loaded MLflow Model Versions",
+      "type": "bargauge"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["mlops", "inference", "fastapi", "onnx", "golden-signals"],
+  "templating": { "list": [] },
+  "time": { "from": "now-30m", "to": "now" },
+  "timezone": "browser",
+  "title": "Financial ML Inference API — Four Golden Signals & ML Overview",
+  "uid": "financial-inference-api-overview",
+  "version": 2
+}
