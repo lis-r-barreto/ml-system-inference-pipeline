@@ -1,70 +1,69 @@
 # ML System Inference Pipeline
 
-Containerized, ONNX-only Banking Inference Pipeline (**FastAPI + ONNX Runtime + Batch Scorer**) with **Prometheus** and **Grafana** observability, directly integrated with:
-- `../ml-system-feature-pipeline` (**Feast Feature Store**, mounted read-only via external volume `ml-system-feature-pipeline_feast_data`)
-- `../ml-system-training-pipeline` (**MLflow Model Registry**, connected via external Docker network `ml-system-training-pipeline_default` at `http://mlflow:5000`)
+Containerized, ONNX-only Banking Inference Pipeline (**FastAPI + ONNX Runtime + Domain-Oriented Batch Scorer**) with **Prometheus** and **Grafana (Four Golden Signals + ML Lifecycle)** observability, integrated with:
+- `../ml-system-feature-pipeline` (**Feast Feature Store**, mounted read-only via external volume `ml-system-feature-pipeline_feast_data` for both **Online Store** and **Offline Store** retrieval)
+- `../ml-system-training-pipeline` (**MLflow Model Registry**, connected via external Docker network `ml-system-training-pipeline_default` at `http://mlflow:5000` with **zero code-level dependency** on the training package)
 
-## Cross-Pipeline Integration
+## Documentation & Architecture
 
-```text
-ml-system-feature-pipeline (Feast)          ml-system-training-pipeline (MLflow)
-  └─ volume: feast_data (ro)                  └─ network: mlflow:5000 (latest ONNX + Preprocessor)
-                \                                   /
-                 v                                 v
-        ┌───────────────────────────────────────────────────┐
-        │      ml-system-inference-pipeline (Docker)        │
-        │  - FastAPI Inference API  (127.0.0.1:8000)        │
-        │  - Batch Credit Risk CLI  (profile: batch)        │
-        │  - Prometheus Scraper     (127.0.0.1:9090)        │
-        │  - Grafana Dashboards     (127.0.0.1:3000)        │
-        └───────────────────────────────────────────────────┘
-```
+- **Architecture Decision Record:** [ADR-001: Domain-Oriented Inference Pipeline Architecture](docs/adr/ADR-001-domain-oriented-inference-pipeline.md)
+- **API Contract & Cross-Layer Integration:** [Inference API Contract](docs/api-contract.md)
+- **Step-by-Step Tutorial:** [Reproduction Tutorial (Docker + Feast + MLflow + FastAPI + Prometheus & Grafana)](docs/tutorial.md)
 
-### Zero-Duplication Shared Packages
-- Depends directly on `financial-feature-store[feature]` (`../ml-system-feature-pipeline`) for Feature Group contracts, Pandera validation, and `FeastFeatureStore(read_only=True)`.
-- Depends directly on `financial-training-pipeline` (`../ml-system-training-pipeline`) for `MlflowModelRegistry`, `TabularPreprocessor`, and `TRAINING_DOMAIN_REGISTRY` (all 4 models: `credit_risk_batch`, `fraud_batch`, `churn_batch`, `fraud_online`).
+## Supported Models & Serving Modes
 
-## Supported Models
+Mirrors `ml-system-feature-pipeline` across `store_type` (`batch` vs `real_time`) and `domain` (`credit`, `fraud`, `churn`):
 
-| Store Type | Domain | Model Name | Entity Keys |
-| :--- | :--- | :--- | :--- |
-| `batch` | `credit` | `credit_risk_batch` | `application_id`, `customer_id` |
-| `batch` | `fraud` | `fraud_batch` | `cc_num`, `customer_id` |
-| `batch` | `churn` | `churn_batch` | `customer_id` |
-| `real_time` | `fraud` | `fraud_online` | `cc_num`, `customer_id` |
+| Store Type | Domain | Model Name | Serving Mode | Feature Store Path | Entity Keys |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `batch` | `credit` | `credit_risk_batch` | Batch + On-Demand API | `feast_offline` | `application_id`, `customer_id` |
+| `batch` | `fraud` | `fraud_batch` | Batch + On-Demand API | `feast_offline` | `cc_num`, `customer_id` |
+| `batch` | `churn` | `churn_batch` | Batch + On-Demand API | `feast_offline` | `customer_id` |
+| `real_time` | `fraud` | `fraud_online` | Real-Time Online API | `feast_online` (~10 ms) | `cc_num`, `customer_id` |
 
-By default (`MODEL_RESOLUTION_MODE=latest`), the API loads the **latest version** registered in MLflow for each model (and supports `champion` or `champion_or_latest` via env var).
+By default (`MODEL_RESOLUTION_MODE=latest`), the API loads the **latest version** registered in MLflow for each model (and supports `champion` or `champion_or_latest` via env var) with zero-downtime hot-reload (`POST /models/reload`). Every online prediction is persisted to an append-only JSONL prediction sink (`/app/artifacts/predictions/online/<model_name>/predictions.jsonl`).
 
-## FastAPI Endpoints (`http://127.0.0.1:8000`)
+## Demo & Screenshots
 
-- `GET /health` — Liveness probe
-- `GET /ready` — Readiness probe (Feast feature store status + loaded models)
-- `GET /models` — Lists all 4 domain models with loaded MLflow version, alias/status, run ID, and metrics
-- `POST /models/reload` — Hot-reloads the latest model versions from MLflow without restarting the container
-- `GET /models/{model_name}/sample-entities` — Fetches sample entity keys from Feast for quick testing
-- `POST /predict/{model_name}` — Scores entities via Feast point-in-time join (or inline `features`) using ONNX Runtime
-- `POST /predict/batch/credit-risk` — Runs the ONNX batch credit risk scorer and writes Parquet/JSON/HTML artifacts
-- `GET /metrics` — Prometheus metrics endpoint (HTTP latency/throughput, per-stage feature fetch vs ONNX latency, prediction counts by model & risk band, probability histograms, loaded model versions, and Python process CPU/memory)
+- **Video Demo (all API routes + Prometheus + Grafana):** [docs/media/demo.mp4](docs/media/demo.mp4)
+
+### FastAPI Swagger UI (`http://127.0.0.1:8000/docs`)
+![FastAPI Swagger UI](docs/media/fastapi-swagger.png)
+
+### Live Real-Time Prediction (`POST /predict/fraud_online` via Feast Online Store)
+![Live Real-Time Fraud Prediction](docs/media/fastapi-predict-online.png)
+
+### Prometheus Targets (`http://127.0.0.1:9090/targets`)
+![Prometheus Targets](docs/media/prometheus-targets.png)
+
+### Grafana — Four Golden Signals (`http://127.0.0.1:3000`)
+![Grafana Four Golden Signals](docs/media/grafana-golden-signals.png)
+
+### Grafana — ML Inference & Model Lifecycle (`http://127.0.0.1:3000`)
+![Grafana ML Inference and Model Lifecycle](docs/media/grafana-ml-lifecycle.png)
 
 ## Docker Usage
 
-Make sure `ml-system-feature-pipeline` has populated `feast_data` and `ml-system-training-pipeline` has MLflow running (`make mlflow` + `make train-all`), then:
+Ensure `ml-system-feature-pipeline` has populated `feast_data` and `ml-system-training-pipeline` has MLflow running (`make mlflow` + `make train-all`), then:
 
 ```bash
-# Start FastAPI (:8000), Prometheus (:9090), and Grafana (:3000, admin/admin)
+# Start FastAPI (:8000, non-root UID 50000), Prometheus (:9090), and Grafana (:3000)
 make up
 
-# Trigger hot-reload after training a new model version in ml-system-training-pipeline
+# Trigger zero-downtime model hot-reload after retraining
 make reload-models
 
-# Run the ONNX Batch Credit Risk Scorer in Docker
-make serve-batch
+# Run batch scoring for all 3 batch domains (credit, fraud, churn)
+make serve-batch-all
+
+# Or run a single domain batch job
+FEATURE_STORE_TYPE=batch FEATURE_DOMAIN=credit make serve-batch
 
 # Tear down containers
 make down
 ```
 
-If `ml-system-training-pipeline`'s MLflow container is stopped, you can start the shared MLflow volume locally via:
+If `ml-system-training-pipeline`'s MLflow container is stopped, you can serve the shared MLflow volume locally via:
 ```bash
 docker compose --profile mlflow up -d mlflow
 ```
