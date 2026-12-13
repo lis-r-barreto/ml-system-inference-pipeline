@@ -1,0 +1,161 @@
+x-feast-env: &feast-env
+  FEAST_REPO_PATH: /app/feature_repo
+  FEAST_DATA_DIR: /app/feature_repo/data
+
+x-mlflow-env: &mlflow-env
+  MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+  MLFLOW_UI_URL: ${MLFLOW_UI_URL:-http://localhost:5000}
+  MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-financial_training_pipeline}
+  MLFLOW_ENVIRONMENT: ${MLFLOW_ENVIRONMENT:-local}
+  MLFLOW_DISABLE_AGENT_HINT: "1"
+  MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT: "true"
+  MODEL_RESOLUTION_MODE: ${MODEL_RESOLUTION_MODE:-latest}
+
+services:
+  # Optional standalone MLflow service mounting the shared training pipeline volume.
+  # Only needed if ml-system-training-pipeline's mlflow container is not already running.
+  mlflow:
+    profiles:
+      - mlflow
+    image: ghcr.io/mlflow/mlflow:v3.18.0
+    environment:
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - sqlite:////mlflow/mlflow.db
+      - --artifacts-destination
+      - /mlflow/artifacts
+      - --serve-artifacts
+      - --allowed-hosts
+      - mlflow:5000,localhost:5000,127.0.0.1:5000
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - mlflow_data:/mlflow
+    networks:
+      - inference_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+      additional_contexts:
+        feature_store: ../ml-system-feature-pipeline
+        training_pipeline: ../ml-system-training-pipeline
+    environment:
+      <<: [*feast-env, *mlflow-env]
+      CREDIT_RISK_CONFIG_PATH: /app/configs/credit_risk.yaml
+      PREDICTION_OUTPUT_DIR: /app/artifacts/predictions/credit_risk_batch
+      PRELOAD_MODELS: ${PRELOAD_MODELS:-true}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - feast_data:/app/feature_repo/data:ro
+      - prediction_artifacts:/app/artifacts/predictions
+    networks:
+      - inference_net
+      - mlflow_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  serve-batch:
+    profiles:
+      - batch
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.serve
+      additional_contexts:
+        feature_store: ../ml-system-feature-pipeline
+        training_pipeline: ../ml-system-training-pipeline
+    environment:
+      <<: [*feast-env, *mlflow-env]
+      CREDIT_RISK_CONFIG_PATH: /app/configs/credit_risk.yaml
+      PREDICTION_OUTPUT_DIR: /app/artifacts/predictions/credit_risk_batch
+    volumes:
+      - feast_data:/app/feature_repo/data:ro
+      - prediction_artifacts:/app/artifacts/predictions
+    networks:
+      - inference_net
+      - mlflow_net
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    depends_on:
+      api:
+        condition: service_healthy
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    networks:
+      - inference_net
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/inference_api_overview.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks:
+      - inference_net
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+networks:
+  inference_net:
+    driver: bridge
+  mlflow_net:
+    external: true
+    name: ${MLFLOW_NETWORK:-ml-system-training-pipeline_default}
+
+volumes:
+  feast_data:
+    external: true
+    name: ${FEAST_DATA_VOLUME:-ml-system-feature-pipeline_feast_data}
+  mlflow_data:
+    external: true
+    name: ${MLFLOW_DATA_VOLUME:-ml-system-training-pipeline_mlflow_data}
+  prediction_artifacts: {}
+  prometheus_data: {}
+  grafana_data: {}
