@@ -15,7 +15,6 @@ import numpy as np
 import pandas as pd
 from financial_feature_store.core.contracts import EVENT_TIMESTAMP_COL, RISK_BAND_VALUES
 from financial_feature_store.ports.feature_store import FeatureStore
-from financial_training_pipeline.ports.model_registry import ModelRegistry
 
 from financial_inference_pipeline.domains.registry import (
     InferenceDomainSpec,
@@ -29,6 +28,11 @@ from financial_inference_pipeline.inference.batch.credit_risk_scorer import (
     run_batch_inference,
 )
 from financial_inference_pipeline.inference.model_loader import ModelLoader
+from financial_inference_pipeline.inference.registry import (
+    InMemoryModelReader,
+    MlflowModelReader,
+    ModelRegistryReader,
+)
 
 
 def run_domain_batch_inference(
@@ -44,7 +48,7 @@ def run_domain_batch_inference(
     mlflow_environment: str = "local",
     model_resolution: ModelResolutionMode = "latest",
     feature_store: FeatureStore | None = None,
-    model_registry: ModelRegistry | None = None,
+    model_registry: ModelRegistryReader | None = None,
 ) -> dict[str, object]:
     """Run batch ONNX scoring for any registered (store_type, domain) pair."""
     spec: InferenceDomainSpec = resolve_inference_domain_spec(store_type, domain)
@@ -80,19 +84,9 @@ def run_domain_batch_inference(
     if resolved_registry is None:
         resolved_uri = (mlflow_tracking_uri or "").strip()
         if resolved_uri:
-            from financial_training_pipeline.adapters.mlflow_registry import MlflowModelRegistry
-
-            resolved_registry = MlflowModelRegistry(
-                tracking_uri=resolved_uri,
-                experiment_name=mlflow_experiment,
-                environment=mlflow_environment,
-            )
+            resolved_registry = MlflowModelReader(tracking_uri=resolved_uri)
         else:
-            from financial_training_pipeline.adapters.in_memory_model_registry import (
-                InMemoryModelRegistry,
-            )
-
-            resolved_registry = InMemoryModelRegistry()
+            resolved_registry = InMemoryModelReader()
 
     loader = ModelLoader(resolved_registry, resolution_mode=model_resolution)
     bundle = loader.get_model(spec.model_name)

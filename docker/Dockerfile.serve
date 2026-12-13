@@ -10,9 +10,6 @@ COPY --from=feature_store pyproject.toml README.md /ml-system-feature-pipeline/
 COPY --from=feature_store src /ml-system-feature-pipeline/src
 COPY --from=feature_store feature_repo /ml-system-feature-pipeline/feature_repo
 
-COPY --from=training_pipeline pyproject.toml README.md /ml-system-training-pipeline/
-COPY --from=training_pipeline src /ml-system-training-pipeline/src
-
 WORKDIR /app
 
 ENV UV_LINK_MODE=copy \

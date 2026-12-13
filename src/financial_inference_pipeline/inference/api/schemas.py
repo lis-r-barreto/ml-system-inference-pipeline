@@ -85,7 +85,7 @@ class PredictResponse(BaseModel):
     model_version: int
     model_status: str
     run_id: str
-    feature_source: Literal["feast", "inline"]
+    feature_source: Literal["feast_online", "feast_offline", "inline"]
     predictions: list[PredictionItem]
     latency_ms: float
     scored_at: str

@@ -1,10 +1,10 @@
-"""Read-only Feast Feature Store consumer for multi-domain online and batch inference."""
+"""Read-only Feast Feature Store consumer supporting both Online and Offline retrieval."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 from financial_feature_store.core.contracts import (
@@ -12,24 +12,35 @@ from financial_feature_store.core.contracts import (
     FEATURE_GROUP_CONTRACTS,
 )
 from financial_feature_store.ports.feature_store import FeatureStore
-from financial_training_pipeline.domains.registry import TrainingDomainSpec
 
-from financial_inference_pipeline.inference.model_loader import list_known_domain_models
+from financial_inference_pipeline.domains.registry import (
+    InferenceDomainSpec,
+    list_inference_domain_specs,
+)
+
+FeatureRetrievalSource = Literal["feast_online", "feast_offline"]
 
 
 class FeatureConsumer:
-    """Consumes unencoded features from `ml-system-feature-pipeline` for inference."""
+    """Consumes unencoded features from `ml-system-feature-pipeline` for inference.
+
+    - `real_time` domains (e.g. `fraud_online`) read low-latency features via
+      `FeatureStore.get_online_features()` from Feast's SQLite Online Store.
+    - `batch` domains read point-in-time snapshots via `FeatureStore.get_historical_features()`.
+    """
 
     def __init__(self, feature_store: FeatureStore) -> None:
         self._store = feature_store
-        self._domains: dict[str, TrainingDomainSpec] = list_known_domain_models()
+        self._domains: dict[str, InferenceDomainSpec] = {
+            spec.model_name: spec for spec in list_inference_domain_specs()
+        }
 
     @property
     def feature_store(self) -> FeatureStore:
         return self._store
 
-    def get_domain_spec(self, model_name: str) -> TrainingDomainSpec:
-        """Return the TrainingDomainSpec for a known domain model."""
+    def get_domain_spec(self, model_name: str) -> InferenceDomainSpec:
+        """Return the InferenceDomainSpec for a known domain model."""
         if model_name not in self._domains:
             known = sorted(self._domains)
             raise KeyError(f"Unknown model {model_name!r}; expected one of {known}.")
@@ -37,7 +48,7 @@ class FeatureConsumer:
 
     def _enrich_missing_entity_keys(
         self,
-        spec: TrainingDomainSpec,
+        spec: InferenceDomainSpec,
         records: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         """Backfill secondary entity keys (e.g., customer_id from application_id or cc_num)."""
@@ -78,16 +89,14 @@ class FeatureConsumer:
         entities: Sequence[Mapping[str, Any]],
         *,
         feature_overrides: Sequence[Mapping[str, Any]] | None = None,
-    ) -> pd.DataFrame:
-        """Retrieve point-in-time joined unencoded features for the requested entity records."""
+    ) -> tuple[pd.DataFrame, FeatureRetrievalSource]:
+        """Retrieve unencoded features via Feast Online Store (`real_time`) or Offline (`batch`)."""
         if not entities:
             raise ValueError("entities must contain at least one entity record.")
 
         spec = self.get_domain_spec(model_name)
-        now_utc = datetime.now(UTC)
-
         raw_records = self._enrich_missing_entity_keys(spec, [dict(e) for e in entities])
-        spine_rows: list[dict[str, Any]] = []
+
         for idx, rec in enumerate(raw_records):
             missing = [k for k in spec.entity_keys if k not in rec or rec[k] is None]
             if missing:
@@ -95,21 +104,35 @@ class FeatureConsumer:
                     f"Entity at index {idx} for model {model_name!r} is missing required "
                     f"entity keys: {missing}."
                 )
-            row: dict[str, Any] = {k: str(rec[k]) for k in spec.entity_keys}
-            raw_ts = rec.get(EVENT_TIMESTAMP_COL)
-            row[EVENT_TIMESTAMP_COL] = pd.to_datetime(raw_ts, utc=True) if raw_ts else now_utc
-            spine_rows.append(row)
 
-        spine_df = pd.DataFrame(spine_rows)
-        spine_df[EVENT_TIMESTAMP_COL] = pd.to_datetime(
-            spine_df[EVENT_TIMESTAMP_COL], utc=True
-        ).dt.as_unit("ns")
+        source: FeatureRetrievalSource
+        if spec.store_type == "real_time":
+            online_entity_rows = [{k: str(rec[k]) for k in spec.entity_keys} for rec in raw_records]
+            joined = self._store.get_online_features(
+                online_entity_rows,
+                spec.feature_groups,
+                exclude_labels=True,
+            )
+            source = "feast_online"
+        else:
+            now_utc = datetime.now(UTC)
+            spine_rows: list[dict[str, Any]] = []
+            for rec in raw_records:
+                row: dict[str, Any] = {k: str(rec[k]) for k in spec.entity_keys}
+                raw_ts = rec.get(EVENT_TIMESTAMP_COL)
+                row[EVENT_TIMESTAMP_COL] = pd.to_datetime(raw_ts, utc=True) if raw_ts else now_utc
+                spine_rows.append(row)
+            spine_df = pd.DataFrame(spine_rows)
+            spine_df[EVENT_TIMESTAMP_COL] = pd.to_datetime(
+                spine_df[EVENT_TIMESTAMP_COL], utc=True
+            ).dt.as_unit("ns")
+            joined = self._store.get_historical_features(
+                spine_df,
+                spec.feature_groups,
+                exclude_labels=True,
+            )
+            source = "feast_offline"
 
-        joined = self._store.get_historical_features(
-            spine_df,
-            spec.feature_groups,
-            exclude_labels=True,
-        )
         if joined.empty:
             raise ValueError(
                 f"Feature store returned no rows for model {model_name!r} and requested entities."
@@ -127,7 +150,7 @@ class FeatureConsumer:
                     if col_name in joined.columns:
                         joined.at[row_idx, col_name] = value
 
-        return joined
+        return joined, source
 
     def sample_entities(self, model_name: str, *, limit: int = 5) -> list[dict[str, Any]]:
         """Return up to `limit` latest entity records from the Feature Store for testing/demo."""

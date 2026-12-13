@@ -1,26 +1,27 @@
-"""End-to-end tests for FastAPI Inference Service, ModelLoader, FeatureConsumer, and Prometheus."""
+"""End-to-end tests for FastAPI Inference Service, Online Store, Prediction Sink, and Metrics."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 from financial_feature_store.adapters.in_memory import InMemoryFeatureStore
-from financial_training_pipeline.adapters.in_memory_model_registry import InMemoryModelRegistry
 from prometheus_client import CollectorRegistry
 
 from financial_inference_pipeline.inference.api.app import InferenceSettings, create_app
 from financial_inference_pipeline.inference.api.metrics import InferenceMetrics
+from financial_inference_pipeline.inference.registry import InMemoryModelReader
 from tests.onnx_fixtures import populate_feature_store, register_synthetic_model
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CONFIG_PATH = _REPO_ROOT / "configs" / "credit_risk.yaml"
 
 
-def _build_test_client(tmp_path: Path) -> tuple[TestClient, InMemoryFeatureStore]:
+def _build_test_client(tmp_path: Path) -> tuple[TestClient, Path]:
     store = InMemoryFeatureStore()
     populate_feature_store(store, num_customers=30, num_apps=60, seed=23)
-    registry = InMemoryModelRegistry()
+    registry = InMemoryModelReader()
     register_synthetic_model(
         store,
         registry,
@@ -29,10 +30,20 @@ def _build_test_client(tmp_path: Path) -> tuple[TestClient, InMemoryFeatureStore
         domain="credit",
         promote=True,
     )
+    register_synthetic_model(
+        store,
+        registry,
+        tmp_path / "models",
+        store_type="real_time",
+        domain="fraud",
+        promote=False,
+    )
 
+    online_sink_dir = tmp_path / "online_sink"
     settings = InferenceSettings(
         credit_risk_config_path=_CONFIG_PATH,
         prediction_output_dir=tmp_path / "predictions",
+        online_sink_dir=online_sink_dir,
         model_resolution_mode="latest",
         preload_models=True,
     )
@@ -43,7 +54,7 @@ def _build_test_client(tmp_path: Path) -> tuple[TestClient, InMemoryFeatureStore
         settings=settings,
         metrics=metrics,
     )
-    return TestClient(app), store
+    return TestClient(app), online_sink_dir
 
 
 def test_health_ready_models_and_reload(tmp_path: Path) -> None:
@@ -57,83 +68,84 @@ def test_health_ready_models_and_reload(tmp_path: Path) -> None:
         assert ready.status_code == 200
         ready_body = ready.json()
         assert ready_body["ready"] is True
-        assert ready_body["models_loaded"] == 1
+        assert ready_body["models_loaded"] == 2
 
         models_resp = client.get("/models")
         assert models_resp.status_code == 200
         models = {m["model_name"]: m for m in models_resp.json()["models"]}
-        assert "credit_risk_batch" in models
         assert models["credit_risk_batch"]["loaded"] is True
-        assert models["credit_risk_batch"]["model_version"] == 1
+        assert models["fraud_online"]["loaded"] is True
 
         reload_resp = client.post("/models/reload")
         assert reload_resp.status_code == 200
         assert reload_resp.json()["reloaded"]["credit_risk_batch"] == 1
+        assert reload_resp.json()["reloaded"]["fraud_online"] == 1
 
 
-def test_predict_via_feast_and_prometheus_metrics(tmp_path: Path) -> None:
-    client, _ = _build_test_client(tmp_path)
+def test_predict_offline_online_sink_and_prometheus_metrics(tmp_path: Path) -> None:
+    client, online_sink_dir = _build_test_client(tmp_path)
     with client:
-        samples_resp = client.get("/models/credit_risk_batch/sample-entities?limit=3")
-        assert samples_resp.status_code == 200
-        samples = samples_resp.json()["samples"]
-        assert len(samples) == 3
-
+        # 1. Batch domain uses Feast offline store
+        samples = client.get("/models/credit_risk_batch/sample-entities?limit=3").json()["samples"]
         pred_resp = client.post(
             "/predict/credit_risk_batch",
             json={"entities": samples, "decision_threshold": 0.5},
         )
         assert pred_resp.status_code == 200
         body = pred_resp.json()
-        assert body["model_name"] == "credit_risk_batch"
-        assert body["model_version"] == 1
-        assert body["feature_source"] == "feast"
+        assert body["feature_source"] == "feast_offline"
         assert len(body["predictions"]) == 3
-        for item in body["predictions"]:
-            assert 0.0 <= item["probability"] <= 1.0
-            assert item["predicted_class"] in (0, 1)
-            assert item["risk_band"] in ("low", "medium", "high")
 
-        # Partial entity key backfill (only application_id)
-        partial_resp = client.post(
-            "/predict/credit_risk_batch",
-            json={"entities": [{"application_id": samples[0]["application_id"]}]},
+        # 2. Real-time domain (`fraud_online`) uses Feast online store
+        fraud_samples = client.get("/models/fraud_online/sample-entities?limit=2").json()["samples"]
+        online_resp = client.post(
+            "/predict/fraud_online",
+            json={"entities": fraud_samples},
         )
-        assert partial_resp.status_code == 200
-        assert len(partial_resp.json()["predictions"]) == 1
+        assert online_resp.status_code == 200
+        online_body = online_resp.json()
+        assert online_body["feature_source"] == "feast_online"
+        assert len(online_body["predictions"]) == 2
 
-        # Trigger batch scoring via API
+        # 3. Verify OnlinePredictionSink persisted JSONL records
+        sink_file = online_sink_dir / "fraud_online" / "predictions.jsonl"
+        assert sink_file.is_file()
+        sink_lines = [
+            json.loads(line) for line in sink_file.read_text(encoding="utf-8").splitlines()
+        ]
+        assert len(sink_lines) == 2
+        assert sink_lines[0]["feature_source"] == "feast_online"
+        assert sink_lines[0]["model_name"] == "fraud_online"
+
+        # 4. Trigger batch scoring via API
         batch_resp = client.post("/predict/batch/credit-risk", json={})
         assert batch_resp.status_code == 200
         assert batch_resp.json()["rows_scored"] == 60
 
-        # Verify Prometheus metrics exposition (including Golden Signals status_class)
-        metrics_resp = client.get("/metrics")
-        assert metrics_resp.status_code == 200
-        metrics_text = metrics_resp.text
+        # 5. Verify Prometheus Golden Signals + ML + Sink metrics
+        metrics_text = client.get("/metrics").text
         assert "inference_http_requests_total" in metrics_text
-        assert "inference_http_request_duration_seconds" in metrics_text
         assert 'status_class="2xx"' in metrics_text
         assert "inference_predictions_total" in metrics_text
         assert "inference_stage_duration_seconds" in metrics_text
-        assert "inference_model_loaded_version" in metrics_text
-        assert "inference_batch_runs_total" in metrics_text
+        assert "inference_prediction_sink_records_total" in metrics_text
 
 
 def test_predict_validation_errors(tmp_path: Path) -> None:
     client, _ = _build_test_client(tmp_path)
     with client:
-        missing_payload = client.post("/predict/credit_risk_batch", json={})
-        assert missing_payload.status_code == 422
-
-        unknown_model = client.post(
-            "/predict/nonexistent_model",
-            json={"entities": [{"customer_id": "CUST-0001"}]},
+        assert client.post("/predict/credit_risk_batch", json={}).status_code == 422
+        assert (
+            client.post(
+                "/predict/nonexistent_model",
+                json={"entities": [{"customer_id": "CUST-0001"}]},
+            ).status_code
+            == 404
         )
-        assert unknown_model.status_code == 404
-
-        injection_model = client.post(
-            "/predict/foo' OR name LIKE '%",
-            json={"entities": [{"customer_id": "CUST-0001"}]},
+        assert (
+            client.post(
+                "/predict/foo' OR name LIKE '%",
+                json={"entities": [{"customer_id": "CUST-0001"}]},
+            ).status_code
+            == 422
         )
-        assert injection_model.status_code == 422

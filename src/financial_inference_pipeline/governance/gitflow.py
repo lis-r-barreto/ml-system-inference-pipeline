@@ -1,6 +1,6 @@
-"""Shared Banking GitFlow domain rules re-exported from financial-training-pipeline."""
+"""Shared Banking GitFlow domain rules re-exported from financial-feature-store."""
 
-from financial_training_pipeline.governance.gitflow import (
+from financial_feature_store.governance.gitflow import (
     ALLOWED_COMMIT_TYPES,
     COMMIT_HEADER_RE,
     FEATURE_BRANCH_RE,

@@ -92,6 +92,12 @@ class InferenceMetrics:
             labelnames=("model_name",),
             registry=self.registry,
         )
+        self.prediction_sink_records_total = Counter(
+            "inference_prediction_sink_records_total",
+            "Total online prediction records persisted to the prediction sink.",
+            labelnames=("model_name", "outcome"),
+            registry=self.registry,
+        )
 
     def render_prometheus(self) -> tuple[bytes, str]:
         """Serialize all registered metrics into Prometheus text exposition format."""

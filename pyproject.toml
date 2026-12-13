@@ -9,12 +9,10 @@ description = "Containerized Banking Inference Pipeline (FastAPI + ONNX Runtime 
 requires-python = ">=3.12"
 dependencies = [
     "financial-feature-store[feature]",
-    "financial-training-pipeline",
 ]
 
 [tool.uv.sources]
 financial-feature-store = { path = "../ml-system-feature-pipeline", editable = true }
-financial-training-pipeline = { path = "../ml-system-training-pipeline", editable = true }
 
 [project.optional-dependencies]
 serve = [
@@ -60,7 +58,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 python_version = "3.12"
 strict = true
 packages = ["financial_inference_pipeline"]
-mypy_path = ["src", "../ml-system-feature-pipeline/src", "../ml-system-training-pipeline/src"]
+mypy_path = ["src", "../ml-system-feature-pipeline/src"]
 warn_unused_configs = true
 disallow_untyped_defs = true
 

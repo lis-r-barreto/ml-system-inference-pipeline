@@ -15,7 +15,6 @@ from typing import Any, cast
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from financial_feature_store.ports.feature_store import FeatureStore
-from financial_training_pipeline.ports.model_registry import ModelRegistry
 
 from financial_inference_pipeline import __version__
 from financial_inference_pipeline.inference.api.metrics import InferenceMetrics
@@ -37,12 +36,21 @@ from financial_inference_pipeline.inference.batch.credit_risk_scorer import (
     assign_risk_band,
     load_credit_risk_config,
 )
-from financial_inference_pipeline.inference.feature_consumer import FeatureConsumer
+from financial_inference_pipeline.inference.feature_consumer import (
+    FeatureConsumer,
+    FeatureRetrievalSource,
+)
 from financial_inference_pipeline.inference.model_loader import (
     LoadedModelBundle,
     ModelLoader,
-    ResolutionMode,
     list_known_domain_models,
+)
+from financial_inference_pipeline.inference.prediction_sink import OnlinePredictionSink
+from financial_inference_pipeline.inference.registry import (
+    InMemoryModelReader,
+    MlflowModelReader,
+    ModelRegistryReader,
+    ResolutionMode,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,6 +69,7 @@ class InferenceSettings:
     model_resolution_mode: ResolutionMode = "latest"
     credit_risk_config_path: Path = Path("configs/credit_risk.yaml")
     prediction_output_dir: Path = Path("artifacts/predictions/credit_risk_batch")
+    online_sink_dir: Path = Path("artifacts/predictions/online")
     preload_models: bool = True
 
     @classmethod
@@ -87,6 +96,9 @@ class InferenceSettings:
             prediction_output_dir=Path(
                 os.environ.get("PREDICTION_OUTPUT_DIR", "artifacts/predictions/credit_risk_batch")
             ),
+            online_sink_dir=Path(
+                os.environ.get("ONLINE_PREDICTION_SINK_DIR", "artifacts/predictions/online")
+            ),
             preload_models=raw_preload not in {"0", "false", "no"},
         )
 
@@ -101,22 +113,14 @@ def _build_default_feature_store(settings: InferenceSettings) -> FeatureStore:
     )
 
 
-def _build_default_model_registry(settings: InferenceSettings) -> ModelRegistry:
+def _build_default_model_registry(settings: InferenceSettings) -> ModelRegistryReader:
     tracking_uri = (settings.mlflow_tracking_uri or "").strip()
     if tracking_uri:
-        from financial_training_pipeline.adapters.mlflow_registry import MlflowModelRegistry
-
-        return MlflowModelRegistry(
+        return MlflowModelReader(
             tracking_uri=tracking_uri,
-            experiment_name=settings.mlflow_experiment_name,
-            environment=settings.mlflow_environment,
             artifact_cache_dir=settings.mlflow_artifact_cache_dir,
         )
-    from financial_training_pipeline.adapters.in_memory_model_registry import (
-        InMemoryModelRegistry,
-    )
-
-    return InMemoryModelRegistry()
+    return InMemoryModelReader()
 
 
 def _record_loaded_model_gauge(metrics: InferenceMetrics, bundle: LoadedModelBundle) -> None:
@@ -136,7 +140,7 @@ def _route_label(request: Request) -> str:
 def create_app(
     *,
     feature_store: FeatureStore | None = None,
-    model_registry: ModelRegistry | None = None,
+    model_registry: ModelRegistryReader | None = None,
     settings: InferenceSettings | None = None,
     metrics: InferenceMetrics | None = None,
 ) -> FastAPI:
@@ -159,6 +163,7 @@ def create_app(
         resolved_registry,
         resolution_mode=resolved_settings.model_resolution_mode,
     )
+    prediction_sink = OnlinePredictionSink(resolved_settings.online_sink_dir)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -186,6 +191,7 @@ def create_app(
     app.state.feature_consumer = consumer
     app.state.model_loader = loader
     app.state.metrics = resolved_metrics
+    app.state.prediction_sink = prediction_sink
 
     @app.middleware("http")
     async def prometheus_http_middleware(
@@ -408,18 +414,17 @@ def create_app(
             raise HTTPException(status_code=500, detail="Failed to load model.") from exc
 
         feature_start = time.perf_counter()
-        feature_source: str
-        entity_Echo: list[dict[str, Any]]
+        feature_source: FeatureRetrievalSource | str
+        entity_echo: list[dict[str, Any]]
         try:
             if payload.entities:
-                feature_source = "feast"
-                features_df = consumer.fetch_features_for_entities(
+                features_df, feature_source = consumer.fetch_features_for_entities(
                     model_name,
                     payload.entities,
                     feature_overrides=payload.feature_overrides,
                 )
                 spec = consumer.get_domain_spec(model_name)
-                entity_Echo = [
+                entity_echo = [
                     {k: str(features_df.at[idx, k]) for k in spec.entity_keys if k in features_df}
                     for idx in range(len(features_df))
                 ]
@@ -427,7 +432,7 @@ def create_app(
                 feature_source = "inline"
                 assert payload.features is not None
                 features_df = pd.DataFrame(payload.features)
-                entity_Echo = [{"row_index": idx} for idx in range(len(features_df))]
+                entity_echo = [{"row_index": idx} for idx in range(len(features_df))]
         except (KeyError, ValueError) as exc:
             resolved_metrics.errors_total.labels(
                 model_name=model_name, error_type=type(exc).__name__
@@ -462,7 +467,7 @@ def create_app(
             )
             items.append(
                 PredictionItem(
-                    entity=entity_Echo[idx],
+                    entity=entity_echo[idx],
                     probability=prob,
                     predicted_class=pred_class,
                     risk_band=band,
@@ -478,6 +483,31 @@ def create_app(
                 prob
             )
 
+        scored_at_iso = datetime.now(UTC).isoformat()
+        resolved_source = cast(
+            FeatureRetrievalSource | Any,
+            feature_source
+            if feature_source in {"feast_online", "feast_offline", "inline"}
+            else "inline",
+        )
+        try:
+            written = prediction_sink.write_predictions(
+                model_name=bundle.model_name,
+                model_version=bundle.version,
+                run_id=bundle.run_id,
+                feature_source=str(resolved_source),
+                scored_at=scored_at_iso,
+                predictions=[item.model_dump() for item in items],
+            )
+            resolved_metrics.prediction_sink_records_total.labels(
+                model_name=bundle.model_name, outcome="success"
+            ).inc(written)
+        except Exception:
+            logger.exception("Failed to write online predictions to sink for %s", bundle.model_name)
+            resolved_metrics.prediction_sink_records_total.labels(
+                model_name=bundle.model_name, outcome="error"
+            ).inc(len(items))
+
         total_elapsed = time.perf_counter() - total_start
         resolved_metrics.stage_duration_seconds.labels(
             model_name=model_name, stage="total"
@@ -488,10 +518,10 @@ def create_app(
             model_version=bundle.version,
             model_status=bundle.status,
             run_id=bundle.run_id,
-            feature_source="feast" if feature_source == "feast" else "inline",
+            feature_source=resolved_source,
             predictions=items,
             latency_ms=round(total_elapsed * 1000.0, 3),
-            scored_at=datetime.now(UTC).isoformat(),
+            scored_at=scored_at_iso,
         )
 
     return app

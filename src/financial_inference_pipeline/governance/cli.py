@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from financial_training_pipeline.governance.cli import main
+from financial_feature_store.governance.cli import main
 
 __all__ = ["main"]
 

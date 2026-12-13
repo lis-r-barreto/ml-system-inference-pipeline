@@ -33,11 +33,19 @@ from financial_feature_store.core.validation import (
     validate_batch_credit_risk_outputs,
 )
 from financial_feature_store.ports.feature_store import FeatureStore, SchemaMismatchError
-from financial_training_pipeline.core.preprocessor import TabularPreprocessor
-from financial_training_pipeline.ports.model_registry import ModelRegistry, RegisteredModel
+
+from financial_inference_pipeline.inference.preprocessor import InferencePreprocessor
+from financial_inference_pipeline.inference.registry import (
+    InMemoryModelReader,
+    MlflowModelReader,
+    ModelArtifact,
+    ModelRegistryReader,
+    ResolutionMode,
+    resolve_model_artifact,
+)
 
 RiskBand = Literal["low", "medium", "high"]
-ModelResolutionMode = Literal["champion", "latest", "champion_or_latest"]
+ModelResolutionMode = ResolutionMode
 _SPINE_COLUMNS: tuple[str, ...] = ("application_id", "customer_id", EVENT_TIMESTAMP_COL)
 _DEFAULT_CONFIG_PATH = Path("configs/credit_risk.yaml")
 _PROBABILITY_BOUNDS_TOLERANCE = 1e-5
@@ -458,7 +466,7 @@ class CreditRiskBatchScorer:
     def __init__(
         self,
         feature_store: FeatureStore,
-        model_registry: ModelRegistry,
+        model_registry: ModelRegistryReader,
         *,
         config: BatchCreditRiskConfig | None = None,
         output_dir: str | Path | None = None,
@@ -472,10 +480,8 @@ class CreditRiskBatchScorer:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._model_resolution = model_resolution
 
-    def _resolve_model(self) -> RegisteredModel:
-        from financial_inference_pipeline.inference.model_loader import resolve_registered_model
-
-        model = resolve_registered_model(
+    def _resolve_model(self) -> ModelArtifact:
+        model = resolve_model_artifact(
             self.model_registry,
             self.config.model_name,
             resolution_mode=self._model_resolution,
@@ -565,7 +571,7 @@ class CreditRiskBatchScorer:
 
         validated_inputs = validate_batch_credit_risk_inputs(joined)
 
-        preprocessor = TabularPreprocessor.load(preprocessor_path)
+        preprocessor = InferencePreprocessor.load(preprocessor_path)
         features = preprocessor.transform_features(validated_inputs)
         session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
         input_name = session.get_inputs()[0].name
@@ -693,7 +699,7 @@ def run_batch_inference(
     mlflow_artifact_cache_dir: str | Path | None = None,
     model_resolution: ModelResolutionMode = "champion_or_latest",
     feature_store: FeatureStore | None = None,
-    model_registry: ModelRegistry | None = None,
+    model_registry: ModelRegistryReader | None = None,
     entity_df: pd.DataFrame | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> BatchInferenceResult:
@@ -716,20 +722,12 @@ def run_batch_inference(
     if resolved_registry is None:
         resolved_uri = (mlflow_tracking_uri or "").strip()
         if resolved_uri:
-            from financial_training_pipeline.adapters.mlflow_registry import MlflowModelRegistry
-
-            resolved_registry = MlflowModelRegistry(
+            resolved_registry = MlflowModelReader(
                 tracking_uri=resolved_uri,
-                experiment_name=mlflow_experiment,
-                environment=mlflow_environment,
                 artifact_cache_dir=mlflow_artifact_cache_dir,
             )
         else:
-            from financial_training_pipeline.adapters.in_memory_model_registry import (
-                InMemoryModelRegistry,
-            )
-
-            resolved_registry = InMemoryModelRegistry()
+            resolved_registry = InMemoryModelReader()
 
     scorer = CreditRiskBatchScorer(
         feature_store=resolved_store,

@@ -1029,7 +1029,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "financial-feature-store", extra = ["feature"] },
-    { name = "financial-training-pipeline" },
 ]
 
 [package.optional-dependencies]
@@ -1061,7 +1060,6 @@ serve = [
 requires-dist = [
     { name = "fastapi", marker = "extra == 'serve'", specifier = ">=0.115" },
     { name = "financial-feature-store", extras = ["feature"], editable = "../ml-system-feature-pipeline" },
-    { name = "financial-training-pipeline", editable = "../ml-system-training-pipeline" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "joblib", marker = "extra == 'serve'", specifier = ">=1.4" },
     { name = "mlflow", marker = "extra == 'serve'", specifier = ">=2.17" },
@@ -1082,35 +1080,6 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'serve'", specifier = ">=0.32" },
 ]
 provides-extras = ["serve", "dev"]
-
-[[package]]
-name = "financial-training-pipeline"
-version = "0.1.0"
-source = { editable = "../ml-system-training-pipeline" }
-dependencies = [
-    { name = "financial-feature-store", extra = ["feature"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "financial-feature-store", extras = ["feature"], editable = "../ml-system-feature-pipeline" },
-    { name = "lightgbm", marker = "extra == 'train'", specifier = ">=4.5" },
-    { name = "mlflow", marker = "extra == 'train'", specifier = ">=2.17" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
-    { name = "onnxmltools", marker = "extra == 'train'", specifier = ">=1.12" },
-    { name = "onnxruntime", marker = "extra == 'train'", specifier = ">=1.19" },
-    { name = "pandas-stubs", marker = "extra == 'dev'", specifier = ">=2.2,<3" },
-    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.5" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
-    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
-    { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
-    { name = "pyyaml", marker = "extra == 'train'", specifier = ">=6.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.7" },
-    { name = "scikit-learn", marker = "extra == 'train'", specifier = ">=1.5" },
-    { name = "skl2onnx", marker = "extra == 'train'", specifier = ">=1.17" },
-]
-provides-extras = ["feature", "train", "dev"]
 
 [[package]]
 name = "flask"

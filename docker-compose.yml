@@ -53,7 +53,6 @@ services:
       dockerfile: docker/Dockerfile.api
       additional_contexts:
         feature_store: ../ml-system-feature-pipeline
-        training_pipeline: ../ml-system-training-pipeline
     environment:
       <<: [*feast-env, *mlflow-env]
       CREDIT_RISK_CONFIG_PATH: /app/configs/credit_risk.yaml
@@ -82,7 +81,6 @@ services:
       dockerfile: docker/Dockerfile.serve
       additional_contexts:
         feature_store: ../ml-system-feature-pipeline
-        training_pipeline: ../ml-system-training-pipeline
     environment:
       <<: [*feast-env, *mlflow-env]
       FEATURE_STORE_TYPE: ${FEATURE_STORE_TYPE:-batch}

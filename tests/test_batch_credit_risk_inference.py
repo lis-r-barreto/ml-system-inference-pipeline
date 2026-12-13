@@ -15,7 +15,6 @@ from financial_feature_store.core.contracts import (
 )
 from financial_feature_store.core.validation import validate_batch_credit_risk_outputs
 from financial_feature_store.ports.feature_store import SchemaMismatchError
-from financial_training_pipeline.adapters.in_memory_model_registry import InMemoryModelRegistry
 
 from financial_inference_pipeline.domains.registry import (
     list_inference_domain_specs,
@@ -28,6 +27,7 @@ from financial_inference_pipeline.inference.batch.credit_risk_scorer import (
     load_credit_risk_config,
 )
 from financial_inference_pipeline.inference.batch.pipeline import run_domain_batch_inference
+from financial_inference_pipeline.inference.registry import InMemoryModelReader
 from tests.onnx_fixtures import populate_feature_store, register_synthetic_model
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +52,7 @@ def test_domain_registry_and_config() -> None:
 def test_batch_credit_risk_scorer_end_to_end(tmp_path: Path) -> None:
     store = InMemoryFeatureStore()
     apps = populate_feature_store(store)
-    registry = InMemoryModelRegistry()
+    registry = InMemoryModelReader()
     register_synthetic_model(
         store, registry, tmp_path / "models", store_type="batch", domain="credit"
     )
@@ -86,7 +86,7 @@ def test_batch_credit_risk_scorer_end_to_end(tmp_path: Path) -> None:
 def test_domain_batch_pipeline_for_fraud_and_churn(tmp_path: Path) -> None:
     store = InMemoryFeatureStore()
     populate_feature_store(store, num_customers=25, num_apps=40)
-    registry = InMemoryModelRegistry()
+    registry = InMemoryModelReader()
 
     for domain in ("fraud", "churn"):
         register_synthetic_model(
@@ -115,7 +115,7 @@ def test_domain_batch_pipeline_for_fraud_and_churn(tmp_path: Path) -> None:
 def test_batch_scorer_rejects_missing_champion_or_schema_mismatch(tmp_path: Path) -> None:
     store = InMemoryFeatureStore()
     populate_feature_store(store)
-    registry = InMemoryModelRegistry()
+    registry = InMemoryModelReader()
 
     cfg = load_credit_risk_config(_CONFIG_PATH, output_dir_override=tmp_path / "predictions")
     scorer = CreditRiskBatchScorer(feature_store=store, model_registry=registry, config=cfg)

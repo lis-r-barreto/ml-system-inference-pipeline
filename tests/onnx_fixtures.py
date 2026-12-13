@@ -1,10 +1,11 @@
-"""Pure-ONNX synthetic model & feature store fixtures (zero training dependencies)."""
+"""Pure-ONNX synthetic model & feature store fixtures (zero training-pipeline coupling)."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import joblib
 import numpy as np
 import onnx
 import pandas as pd
@@ -16,11 +17,16 @@ from financial_feature_store.core.contracts import (
     compute_combined_schema_hash,
 )
 from financial_feature_store.ports.feature_store import FeatureStore
-from financial_training_pipeline.core.preprocessor import TabularPreprocessor
-from financial_training_pipeline.ports.model_registry import ModelRegistry, RegisteredModel
 from onnx import TensorProto, helper, numpy_helper
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from financial_inference_pipeline.domains.registry import resolve_inference_domain_spec
+from financial_inference_pipeline.inference.registry import InMemoryModelReader, ModelArtifact
+
+_EXCLUDED_COLS = {"application_id", "customer_id", "cc_num", "tx_id", "event_timestamp"}
 
 
 def build_synthetic_binary_onnx(num_features: int, output_path: Path) -> Path:
@@ -142,64 +148,101 @@ def populate_feature_store(
     return apps
 
 
+def _save_plain_dict_preprocessor(df: pd.DataFrame, target_path: Path) -> tuple[str, ...]:
+    feature_cols = [
+        col
+        for col in df.columns
+        if col not in _EXCLUDED_COLS and not pd.api.types.is_datetime64_any_dtype(df[col])
+    ]
+    numeric_cols = [col for col in feature_cols if pd.api.types.is_numeric_dtype(df[col])]
+    categorical_cols = [col for col in feature_cols if not pd.api.types.is_numeric_dtype(df[col])]
+
+    transformers: list[tuple[str, object, list[str]]] = []
+    if numeric_cols:
+        transformers.append(
+            (
+                "num",
+                Pipeline(
+                    [("imputer", SimpleImputer(strategy="median")), ("scaler", StandardScaler())]
+                ),
+                numeric_cols,
+            )
+        )
+    if categorical_cols:
+        transformers.append(
+            (
+                "cat",
+                Pipeline(
+                    [
+                        ("imputer", SimpleImputer(strategy="most_frequent")),
+                        ("encoder", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+                    ]
+                ),
+                categorical_cols,
+            )
+        )
+
+    ct = ColumnTransformer(
+        transformers=transformers,
+        remainder="drop",
+        verbose_feature_names_out=False,
+    )
+    prepared = df.loc[:, feature_cols].copy()
+    for col in categorical_cols:
+        prepared[col] = prepared[col].astype(object).where(prepared[col].notna(), np.nan)
+    ct.fit(prepared)
+
+    feature_names = tuple(ct.get_feature_names_out())
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(
+        {
+            "format_version": 2,
+            "transformer": ct,
+            "input_columns": tuple(feature_cols),
+            "feature_names": feature_names,
+            "target_column": "",
+            "fitted_at": datetime.now(UTC).isoformat(),
+        },
+        target_path,
+    )
+    return feature_names
+
+
 def register_synthetic_model(
     store: FeatureStore,
-    registry: ModelRegistry,
+    registry: InMemoryModelReader,
     artifact_dir: Path,
     *,
     store_type: str = "batch",
     domain: str = "credit",
     promote: bool = True,
-) -> RegisteredModel:
-    """Register a synthetic ONNX + TabularPreprocessor bundle without running any training."""
+) -> ModelArtifact:
+    """Register a plain-dict preprocessor + synthetic ONNX bundle without training-pipeline."""
     spec = resolve_inference_domain_spec(store_type, domain)
     entity_df = store.read_feature_group(spec.entity_group)
     spine = entity_df.loc[:, [*spec.entity_keys, "event_timestamp"]].drop_duplicates()
     joined = store.get_historical_features(spine, spec.feature_groups, exclude_labels=True)
-    joined["_dummy_target"] = 0
-
-    preprocessor = TabularPreprocessor()
-    preprocessor.fit(joined, target_column="_dummy_target")
 
     model_dir = artifact_dir / spec.model_name
-    model_dir.mkdir(parents=True, exist_ok=True)
     preproc_path = model_dir / "preprocessor.joblib"
     onnx_path = model_dir / "model.onnx"
-    native_path = model_dir / "model.txt"
 
-    preprocessor.save(preproc_path)
-    build_synthetic_binary_onnx(len(preprocessor.feature_names), onnx_path)
-    native_path.write_text("synthetic-placeholder", encoding="utf-8")
+    feature_names = _save_plain_dict_preprocessor(joined, preproc_path)
+    build_synthetic_binary_onnx(len(feature_names), onnx_path)
 
     schema_hash = compute_combined_schema_hash(
         [FEATURE_GROUP_CONTRACTS[group] for group in spec.feature_groups]
     )
-    challenger = registry.register_challenger(
-        RegisteredModel(
-            model_name=spec.model_name,
-            version=0,
-            status="challenger",
-            run_id=f"synthetic-{spec.model_name}-run",
-            created_at=datetime.now(UTC).isoformat(),
-            feature_view_name=spec.feature_view_name,
-            feature_view_version="v1",
-            feature_schema_hash=schema_hash,
-            dataset_sha256="synthetic-sha256",
-            native_model_path=str(native_path),
-            onnx_model_path=str(onnx_path),
-            preprocessor_path=str(preproc_path),
-            store_type=spec.store_type,
-            domain=spec.domain,
-        )
+    artifact = ModelArtifact(
+        model_name=spec.model_name,
+        version=1,
+        status="champion" if promote else "challenger",
+        run_id=f"synthetic-{spec.model_name}-run",
+        feature_view_name=spec.feature_view_name,
+        feature_view_version="v1",
+        feature_schema_hash=schema_hash,
+        onnx_model_path=str(onnx_path),
+        preprocessor_path=str(preproc_path),
     )
-    if promote:
-        registry.promote_to_champion(
-            spec.model_name,
-            challenger.version,
-            validation_passed=True,
-            validation_summary="synthetic fixture",
-        )
-        promoted = registry.get_champion(spec.model_name)
-        assert promoted is not None
-        return promoted
-    return challenger
+    registry.add_model(artifact, alias="champion" if promote else "challenger")
+    return artifact

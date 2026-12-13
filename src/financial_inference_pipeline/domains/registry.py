@@ -1,4 +1,4 @@
-"""Registry mapping (store_type, domain) to InferenceDomainSpec across all 4 FTI domains."""
+"""Registry mapping (store_type, domain) to InferenceDomainSpec without training coupling."""
 
 from __future__ import annotations
 
@@ -9,11 +9,12 @@ from types import MappingProxyType
 from typing import Literal
 
 from financial_feature_store.core.contracts import FeatureGroupName
-from financial_feature_store.domains import FeatureDomain, FeatureStoreType
-from financial_training_pipeline.domains.registry import (
-    TrainingDomainSpec,
-    list_training_domain_specs,
-    resolve_training_domain_spec,
+from financial_feature_store.domains import (
+    DomainSpec,
+    FeatureDomain,
+    FeatureStoreType,
+    list_domain_specs,
+    resolve_domain_spec,
 )
 
 ServingMode = Literal["batch", "online"]
@@ -21,9 +22,13 @@ ServingMode = Literal["batch", "online"]
 
 @dataclass(frozen=True)
 class InferenceDomainSpec:
-    """Inference configuration paired with a financial-training-pipeline TrainingDomainSpec."""
+    """Inference configuration paired directly with a financial-feature-store DomainSpec."""
 
-    training_spec: TrainingDomainSpec
+    feature_spec: DomainSpec
+    model_name: str
+    feature_view_name: str
+    entity_group: FeatureGroupName
+    entity_keys: tuple[str, ...]
     serving_mode: ServingMode
     output_dir: Path
     decision_threshold: float = 0.5
@@ -32,43 +37,67 @@ class InferenceDomainSpec:
 
     @property
     def store_type(self) -> FeatureStoreType:
-        return self.training_spec.store_type
+        return self.feature_spec.store_type
 
     @property
     def domain(self) -> FeatureDomain:
-        return self.training_spec.domain
-
-    @property
-    def model_name(self) -> str:
-        return self.training_spec.model_name
-
-    @property
-    def feature_view_name(self) -> str:
-        return self.training_spec.feature_view_name
+        return self.feature_spec.domain
 
     @property
     def feature_groups(self) -> tuple[FeatureGroupName, ...]:
-        return self.training_spec.feature_groups
+        return self.feature_spec.feature_groups
 
-    @property
-    def entity_group(self) -> FeatureGroupName:
-        return self.training_spec.entity_group
 
-    @property
-    def entity_keys(self) -> tuple[str, ...]:
-        return self.training_spec.entity_keys
+_INFERENCE_OVERRIDES: Mapping[
+    tuple[FeatureStoreType, FeatureDomain],
+    tuple[str, str, FeatureGroupName, tuple[str, ...], ServingMode],
+] = {
+    ("batch", "credit"): (
+        "credit_risk_batch",
+        "credit_applications",
+        "credit_applications",
+        ("application_id", "customer_id"),
+        "batch",
+    ),
+    ("batch", "fraud"): (
+        "fraud_batch",
+        "card_window_aggs",
+        "card_window_aggs",
+        ("cc_num", "customer_id"),
+        "batch",
+    ),
+    ("batch", "churn"): (
+        "churn_batch",
+        "customer_profiles",
+        "customer_profiles",
+        ("customer_id",),
+        "batch",
+    ),
+    ("real_time", "fraud"): (
+        "fraud_online",
+        "card_window_aggs",
+        "card_window_aggs",
+        ("cc_num", "customer_id"),
+        "online",
+    ),
+}
 
 
 def _build_inference_registry() -> Mapping[
     tuple[FeatureStoreType, FeatureDomain], InferenceDomainSpec
 ]:
     specs: dict[tuple[FeatureStoreType, FeatureDomain], InferenceDomainSpec] = {}
-    for training_spec in list_training_domain_specs():
-        serving_mode: ServingMode = "online" if training_spec.store_type == "real_time" else "batch"
-        specs[(training_spec.store_type, training_spec.domain)] = InferenceDomainSpec(
-            training_spec=training_spec,
+    for feature_spec in list_domain_specs():
+        key = (feature_spec.store_type, feature_spec.domain)
+        model_name, fv_name, entity_group, entity_keys, serving_mode = _INFERENCE_OVERRIDES[key]
+        specs[key] = InferenceDomainSpec(
+            feature_spec=feature_spec,
+            model_name=model_name,
+            feature_view_name=fv_name,
+            entity_group=entity_group,
+            entity_keys=entity_keys,
             serving_mode=serving_mode,
-            output_dir=Path("artifacts/predictions") / training_spec.model_name,
+            output_dir=Path("artifacts/predictions") / model_name,
         )
     return MappingProxyType(specs)
 
@@ -89,8 +118,8 @@ def list_inference_domain_specs() -> tuple[InferenceDomainSpec, ...]:
 
 def resolve_inference_domain_spec(store_type: str, domain: str) -> InferenceDomainSpec:
     """Resolve and validate a (store_type, domain) pair against INFERENCE_DOMAIN_REGISTRY."""
-    training_spec = resolve_training_domain_spec(store_type, domain)
-    return INFERENCE_DOMAIN_REGISTRY[(training_spec.store_type, training_spec.domain)]
+    feature_spec = resolve_domain_spec(store_type, domain)
+    return INFERENCE_DOMAIN_REGISTRY[(feature_spec.store_type, feature_spec.domain)]
 
 
 def resolve_inference_domain_by_model(model_name: str) -> InferenceDomainSpec:
