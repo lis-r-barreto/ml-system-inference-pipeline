@@ -216,9 +216,13 @@ def create_app(
                 endpoint=endpoint,
                 status_code=status_code,
             ).inc()
+            status_class = (
+                f"{status_code[0]}xx" if status_code and status_code[0].isdigit() else "unknown"
+            )
             resolved_metrics.http_request_duration_seconds.labels(
                 method=method,
                 endpoint=endpoint,
+                status_class=status_class,
             ).observe(elapsed)
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])

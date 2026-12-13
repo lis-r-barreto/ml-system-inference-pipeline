@@ -30,8 +30,8 @@ class InferenceMetrics:
         )
         self.http_request_duration_seconds = Histogram(
             "inference_http_request_duration_seconds",
-            "HTTP request latency in seconds.",
-            labelnames=("method", "endpoint"),
+            "HTTP request latency in seconds (segmented by status_class for Golden Signals).",
+            labelnames=("method", "endpoint", "status_class"),
             buckets=_LATENCY_BUCKETS,
             registry=self.registry,
         )
