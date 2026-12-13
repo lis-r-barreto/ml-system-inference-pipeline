@@ -27,7 +27,13 @@ COPY src ./src
 COPY configs ./configs
 COPY feature_repo ./feature_repo
 
-RUN uv sync --frozen --no-dev --no-editable --extra serve
+RUN uv sync --frozen --no-dev --no-editable --extra serve && \
+    groupadd --gid 50000 appuser && \
+    useradd --uid 50000 --gid 50000 --create-home --shell /usr/sbin/nologin appuser && \
+    mkdir -p /app/artifacts/predictions && \
+    chown -R appuser:appuser /app
+
+USER appuser
 
 EXPOSE 8000
 
