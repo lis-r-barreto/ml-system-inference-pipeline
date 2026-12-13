@@ -284,16 +284,22 @@ def create_app(
         target_label = model_name or "all"
         try:
             reloaded = loader.reload(model_name=model_name)
+        except ValueError as exc:
+            resolved_metrics.model_reloads_total.labels(
+                model_name=target_label, outcome="invalid"
+            ).inc()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except LookupError as exc:
             resolved_metrics.model_reloads_total.labels(
                 model_name=target_label, outcome="not_found"
             ).inc()
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
+            logger.exception("Model reload failed for %s", target_label)
             resolved_metrics.model_reloads_total.labels(
                 model_name=target_label, outcome="error"
             ).inc()
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail="Failed to reload model.") from exc
 
         for bundle in reloaded.values():
             _record_loaded_model_gauge(resolved_metrics, bundle)
@@ -384,16 +390,22 @@ def create_app(
         try:
             bundle = loader.get_model(model_name)
             _record_loaded_model_gauge(resolved_metrics, bundle)
+        except ValueError as exc:
+            resolved_metrics.errors_total.labels(
+                model_name="invalid", error_type="InvalidModelName"
+            ).inc()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except LookupError as exc:
             resolved_metrics.errors_total.labels(
                 model_name=model_name, error_type="ModelNotFound"
             ).inc()
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
+            logger.exception("Failed to load model %s", model_name)
             resolved_metrics.errors_total.labels(
                 model_name=model_name, error_type=type(exc).__name__
             ).inc()
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(status_code=500, detail="Failed to load model.") from exc
 
         feature_start = time.perf_counter()
         feature_source: str

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,6 +25,14 @@ from financial_inference_pipeline.inference.batch.credit_risk_scorer import (
 )
 
 ResolutionMode = Literal["latest", "champion", "champion_or_latest"]
+_SAFE_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+
+
+def validate_model_name(model_name: str) -> str:
+    """Validate model_name against a strict allowlist pattern before querying MLflow."""
+    if not _SAFE_MODEL_NAME_RE.fullmatch(model_name):
+        raise ValueError(f"Invalid model_name {model_name!r}.")
+    return model_name
 
 
 @dataclass(frozen=True)
@@ -66,7 +75,8 @@ def _resolve_latest_from_mlflow(
     model_name: str,
 ) -> RegisteredModel | None:
     """Query MLflow Model Registry for the highest-version RegisteredModel."""
-    versions = registry._client.search_model_versions(f"name='{model_name}'")
+    safe_name = validate_model_name(model_name)
+    versions = registry._client.search_model_versions(f"name='{safe_name}'")
     if not versions:
         return None
     latest_mv = max(versions, key=lambda mv: int(mv.version))
@@ -144,6 +154,7 @@ class ModelLoader:
         force_reload: bool = False,
     ) -> LoadedModelBundle:
         """Return a cached ONNX LoadedModelBundle, loading from MLflow if needed."""
+        validate_model_name(model_name)
         with self._lock:
             if not force_reload and model_name in self._cache:
                 return self._cache[model_name]

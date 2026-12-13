@@ -131,3 +131,9 @@ def test_predict_validation_errors(tmp_path: Path) -> None:
             json={"entities": [{"customer_id": "CUST-0001"}]},
         )
         assert unknown_model.status_code == 404
+
+        injection_model = client.post(
+            "/predict/foo' OR name LIKE '%",
+            json={"entities": [{"customer_id": "CUST-0001"}]},
+        )
+        assert injection_model.status_code == 422
