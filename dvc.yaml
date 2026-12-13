@@ -1,0 +1,22 @@
+stages:
+  serve_credit_risk_batch:
+    cmd: >-
+      python -m financial_inference_pipeline.inference.batch.pipeline
+      --store-type batch
+      --domain credit
+      --config configs/credit_risk.yaml
+      --repo-path feature_repo
+      --data-dir feature_repo/data
+      --output-dir ${credit_risk.inference.output_dir}
+    deps:
+      - configs/credit_risk.yaml
+      - src/financial_inference_pipeline/domains/registry.py
+      - src/financial_inference_pipeline/inference/batch/credit_risk_scorer.py
+      - src/financial_inference_pipeline/inference/batch/pipeline.py
+      - src/financial_inference_pipeline/inference/model_loader.py
+    params:
+      - credit_risk.model_name
+      - credit_risk.inference
+    outs:
+      - artifacts/predictions/credit_risk_batch:
+          persist: true

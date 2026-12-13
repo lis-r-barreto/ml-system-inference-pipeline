@@ -1,0 +1,14 @@
+model_name: credit_risk_batch
+feature_view_name: credit_applications
+feature_view_version: v1
+feature_groups:
+  - customer_profiles
+  - card_window_aggs
+  - credit_applications
+
+inference:
+  decision_threshold: 0.5
+  risk_bands:
+    low_max: 0.30
+    medium_max: 0.60
+  output_dir: artifacts/predictions/credit_risk_batch

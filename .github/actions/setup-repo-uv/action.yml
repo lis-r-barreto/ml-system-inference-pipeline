@@ -1,0 +1,27 @@
+name: Setup uv Environment
+description: Install uv with cache and sync project dependencies.
+inputs:
+  extras:
+    description: Extra dependency groups to pass to uv sync (e.g. "--extra serve --extra dev")
+    required: false
+    default: "--extra serve --extra dev"
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@v4
+      with:
+        enable-cache: true
+
+    - name: Ensure sibling financial-feature-store repository is available
+      shell: bash
+      run: |
+        if [ ! -f "../ml-system-feature-pipeline/pyproject.toml" ]; then
+          rm -rf ../ml-system-feature-pipeline
+          git clone --depth 1 https://github.com/lis-r-barreto/ml-system-feature-pipeline.git ../ml-system-feature-pipeline
+        fi
+        git -C ../ml-system-feature-pipeline log -1 --oneline
+
+    - name: Sync dependencies
+      shell: bash
+      run: uv sync ${{ inputs.extras }}

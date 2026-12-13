@@ -1,0 +1,82 @@
+name: CI - Quality Gate & Feature PR
+
+on:
+  push:
+    branches:
+      - "feature/**"
+      - "develop"
+      - "release/v*"
+      - "main"
+  pull_request:
+    branches:
+      - "develop"
+      - "release/v*"
+      - "main"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-commit-lint:
+    name: Conventional PR Title Lint
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-repo-uv
+
+      - name: Validate Conventional PR Title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: uv run python -m financial_inference_pipeline.governance.cli validate-commits --pr-title "$PR_TITLE"
+
+  governance-and-quality:
+    name: Governance, Lint, Typecheck & Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-repo-uv
+        with:
+          extras: "--extra serve --extra dev"
+
+      - name: Validate Conventional Branch 1.0.0
+        env:
+          HEAD_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+        run: bash .github/scripts/validate_branch.sh "$HEAD_BRANCH"
+
+      - name: Run quality checks and offline pytest
+        run: make check
+
+  open-develop-pr:
+    name: "Open PR: feature/* -> develop (manual merge)"
+    needs: governance-and-quality
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/feature/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-repo-uv
+
+      - name: Idempotently open or update feature -> develop PR (auto-merge disabled)
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
+            await runStagePromotion({ github, core, context, stage: "feature-to-develop" });
