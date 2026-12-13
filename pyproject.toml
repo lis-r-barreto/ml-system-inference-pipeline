@@ -73,7 +73,6 @@ module = [
     "onnx.*",
     "onnxruntime",
     "joblib",
-    "sklearn",
     "sklearn.*",
     "prometheus_client",
     "prometheus_client.*",
